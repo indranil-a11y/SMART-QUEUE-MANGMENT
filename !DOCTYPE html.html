@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Queue Status & Token Generator</title>
+    <!-- Load Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Custom font import for a modern look */
+        @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&display=swap');
+        body {
+            font-family: 'Inter', sans-serif;
+            background-color: #eef2ff; /* Light purple/blue background */
+        }
+    </style>
+</head>
+<body class="flex items-center justify-center min-h-screen p-4">
+
+    <!-- Main Application Card -->
+    <div class="w-full max-w-xl bg-white shadow-2xl rounded-2xl p-8 transition-all duration-300 border-t-4 border-indigo-500">
+        <h1 class="text-3xl font-extrabold text-center text-indigo-700 mb-2">
+            Service Queue Status
+        </h1>
+        <p class="text-center text-gray-500 mb-8">Live updates from the D1 Mini system.</p>
+
+        <!-- Live Status Dashboard -->
+        <div class="grid grid-cols-3 gap-4 mb-10 text-center">
+            
+            <!-- Current Token Serving -->
+            <div class="bg-indigo-600 p-4 rounded-xl shadow-lg text-white">
+                <p class="text-sm font-medium opacity-80 mb-1">NOW SERVING</p>
+                <p id="current-token-serving" class="text-4xl font-extrabold">---</p>
+            </div>
+
+            <!-- People Waiting -->
+            <div class="bg-blue-100 p-4 rounded-xl shadow-md text-blue-800">
+                <p class="text-sm font-medium mb-1">WAITING</p>
+                <p id="people-waiting" class="text-4xl font-extrabold">--</p>
+            </div>
+
+            <!-- Estimated Wait Time -->
+            <div class="bg-blue-100 p-4 rounded-xl shadow-md text-blue-800">
+                <p class="text-sm font-medium mb-1">WAIT TIME</p>
+                <p id="wait-minutes-estimate" class="text-4xl font-extrabold">--</p>
+                <p class="text-xs mt-1 text-gray-600">Min</p>
+            </div>
+        </div>
+
+        <h2 class="text-xl font-semibold text-gray-700 mb-4 border-t pt-4">Get New Token</h2>
+
+        <!-- Token Generation Button -->
+        <button id="generate-button"
+                class="w-full py-4 text-white bg-green-600 hover:bg-green-700 focus:ring-4 focus:ring-green-300 font-bold rounded-xl shadow-lg transition duration-150 ease-in-out transform hover:scale-[1.005] flex items-center justify-center disabled:opacity-50">
+            <svg id="button-icon" class="w-6 h-6 mr-3 transition-transform duration-300" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path></svg>
+            <span id="button-text">GENERATE NEW TOKEN</span>
+        </button>
+
+        <!-- Result/Notification Modal (Success) -->
+        <div id="notification-modal" class="hidden fixed inset-0 bg-gray-600 bg-opacity-75 flex items-center justify-center p-4 z-50">
+            <div class="bg-white rounded-xl shadow-2xl p-8 w-full max-w-sm transform scale-95 transition-all duration-300 ease-out">
+                <h2 id="modal-title" class="text-2xl font-bold text-center mb-4 text-green-600">Token Generated!</h2>
+                <p class="text-center text-gray-700 mb-6">Your token number is:</p>
+                <p id="modal-token-number" class="text-7xl font-extrabold text-center text-indigo-700 mb-6">#1</p>
+                <button onclick="closeModal()" class="w-full py-3 bg-indigo-600 text-white rounded-lg hover:bg-indigo-700 transition duration-150">
+                    Close
+                </button>
+            </div>
+        </div>
+
+        <!-- Error Notification -->
+        <div id="error-notification" class="hidden mt-4 bg-red-100 border border-red-400 text-red-700 px-4 py-3 rounded-lg relative" role="alert">
+            <strong class="font-bold">Error!</strong>
+            <span class="block sm:inline" id="error-message">Could not connect to ThingSpeak.</span>
+        </div>
+
+    </div>
+
+    <script>
+        // --- USER CONFIGURATION ---
+        // REPLACE these values with your actual ThingSpeak details
+        const THINGSPEAK_CHANNEL_ID = 3166416; // <-- SET
+        // This is the Write API Key (used by the webpage to issue new tokens)
+        const THINGSPEAK_WRITE_API_KEY = "M29KUGVJ175NIRS2"; // <-- SET
+        // This is the Read API Key (Public or Private) - !!! SET !!!
+        const THINGSPEAK_READ_API_KEY = "H1H2ILL9U3G0N1I3"; 
+
+        // --- GLOBAL ELEMENTS ---
+        const generateButton = document.getElementById('generate-button');
+        const buttonText = document.getElementById('button-text');
+        const buttonIcon = document.getElementById('button-icon');
+        const currentTokenEl = document.getElementById('current-token-serving');
+        const waitingCountEl = document.getElementById('people-waiting');
+        const waitTimeEl = document.getElementById('wait-minutes-estimate');
+        const modal = document.getElementById('notification-modal');
+        const modalTokenNumber = document.getElementById('modal-token-number');
+        const errorNotification = document.getElementById('error-notification');
+        const errorMessage = document.getElementById('error-message');
+
+        // --- UTILITY FUNCTIONS ---
+        function showLoading(isLoading) {
+            generateButton.disabled = isLoading;
+            if (isLoading) {
+                buttonText.textContent = 'Processing...';
+                buttonIcon.classList.add('animate-spin');
+                errorNotification.classList.add('hidden');
+            } else {
+                buttonText.textContent = 'GENERATE NEW TOKEN';
+                buttonIcon.classList.remove('animate-spin');
+            }
+        }
+
+        function showError(message) {
+            errorMessage.textContent = message;
+            errorNotification.classList.remove('hidden');
+        }
+
+        function showModal(tokenNumber) {
+            modalTokenNumber.textContent = `#${tokenNumber}`;
+            modal.classList.remove('hidden');
+        }
+
+        window.closeModal = function() {
+            modal.classList.add('hidden');
+        }
+
+        // --- CORE LOGIC: STATUS FETCHING ---
+
+        // Fetches all relevant status fields (1, 2, 3) in one call.
+        async function fetchQueueStatus() {
+            // Note: Configuration check removed as keys are now set.
+
+            // Using /feeds/last.json is the most efficient way to get the latest values for all fields.
+            const url = `https://api.thingspeak.com/channels/${THINGSPEAK_CHANNEL_ID}/feeds/last.json?api_key=${THINGSPEAK_READ_API_KEY}`;
+            
+            try {
+                const response = await fetch(url);
+                if (!response.ok) throw new Error('ThingSpeak response was not OK.');
+
+                const data = await response.json();
+
+                // ThingSpeak fields:
+                // Field 1: Current Token Served
+                // Field 2: Total Tokens Generated
+                // Field 3: Wait Minutes Estimate
+
+                const currentToken = parseInt(data.field1 || '0');
+                const totalTokens = parseInt(data.field2 || '0');
+                const waitMinutes = parseInt(data.field3 || '0'); 
+                
+                if (isNaN(currentToken) || isNaN(totalTokens) || isNaN(waitMinutes)) {
+                    throw new Error('Invalid data received from ThingSpeak.');
+                }
+
+                const waitingCount = Math.max(0, totalTokens - currentToken);
+
+                // Update UI Dashboard
+                currentTokenEl.textContent = currentToken === 0 && totalTokens === 0 ? '---' : `#${currentToken}`;
+                waitingCountEl.textContent = waitingCount;
+                waitTimeEl.textContent = waitMinutes > 0 ? waitMinutes : (waitingCount === 0 ? '0' : 'N/A');
+                
+                errorNotification.classList.add('hidden');
+                
+                return totalTokens;
+
+            } catch (error) {
+                console.error("Status fetch error:", error);
+                showError(`Failed to fetch status: ${error.message}. Check network connection.`);
+                currentTokenEl.textContent = 'ERROR';
+                waitingCountEl.textContent = 'ERR';
+                waitTimeEl.textContent = 'ERR';
+                return 0;
+            }
+        }
+
+        // --- CORE LOGIC: TOKEN GENERATION ---
+
+        async function generateToken() {
+            showLoading(true);
+
+            // Fetch current total count first
+            const currentTotal = await fetchQueueStatus();
+            if (currentTotal === 0) {
+                 showLoading(false);
+                 return;
+            }
+            const newTokenNumber = currentTotal + 1;
+
+            // URL to update Field 2 with the new total
+            const updateUrl = `https://api.thingspeak.com/update?api_key=${THINGSPEAK_WRITE_API_KEY}&field2=${newTokenNumber}`;
+            
+            try {
+                const response = await fetch(updateUrl);
+                const entryId = await response.text();
+
+                if (parseInt(entryId) > 0) {
+                    // Success! Update UI
+                    showModal(newTokenNumber);
+                    // Force a status refresh to update the waiting count immediately
+                    fetchQueueStatus(); 
+                } else {
+                    throw new Error(`ThingSpeak Update Failed (Code: ${entryId}). Check Write Key.`);
+                }
+            } catch (error) {
+                showError(`Generation failed: ${error.message}`);
+            } finally {
+                showLoading(false);
+            }
+        }
+
+        // Event Listeners
+        generateButton.addEventListener('click', generateToken);
+        
+        // Initial load and status refresh loop
+        window.onload = fetchQueueStatus;
+        // Refresh status every 10 seconds to keep the dashboard current
+        setInterval(fetchQueueStatus, 10000); 
+
+    </script>
+</body>
+</html>
